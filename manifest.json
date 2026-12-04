@@ -1,7 +1,8 @@
 {
-  "name": "МастерШтамп — калькулятор",
-  "short_name": "МастерШтамп",
-  "description": "Калькулятор цен на печати и штампы",
+  "id": "./",
+  "name": "МастерШтамп — прайс",
+  "short_name": "Прайс штампов",
+  "description": "Калькулятор прайса на печати и штампы",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
@@ -18,7 +19,13 @@
       "src": "./icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
