@@ -505,6 +505,28 @@ td input[type="number"],td select{
 .app-update-banner .update-copy{flex:1;font-weight:650;font-size:13px}
 .app-update-banner .btn{background:#fff;color:var(--navy-dark);border-color:#fff}
 
+.sync-banner{
+  position:fixed;z-index:99990;right:16px;bottom:16px;
+  width:min(440px,calc(100vw - 24px));
+  background:var(--navy-dark);color:#fff;
+  padding:12px 14px;border-radius:12px;box-shadow:var(--shadow-lg);
+  display:none;align-items:center;gap:10px;
+  border:1px solid rgba(255,255,255,.16);
+}
+.sync-banner.is-visible{display:flex}
+.sync-banner.kind-good{background:#14532d;border-color:#22c55e}
+.sync-banner.kind-warn{background:#78350f;border-color:#f59e0b}
+.sync-banner.kind-error{background:#881337;border-color:#fb7185}
+.sync-banner .sync-copy{flex:1;font-weight:600;font-size:13px;line-height:1.35}
+.sync-banner .sync-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.sync-banner .btn{background:#fff;color:var(--navy-dark);border-color:#fff;min-height:32px;padding:5px 10px;font-size:12px}
+.sync-banner .btn:hover{background:#f1f5f9}
+.sync-banner .sync-close{
+  background:transparent;border:0;color:rgba(255,255,255,.75);
+  font-size:18px;line-height:1;padding:4px 6px;min-height:32px;
+}
+.sync-banner .sync-close:hover{color:#fff}
+
 /* Responsive: Tablet & Mobile */
 @media(max-width:1024px){
   .layout,.layout-equal{grid-template-columns:1fr}
@@ -566,6 +588,8 @@ td input[type="number"],td select{
   .table-wrap table{min-width:940px}
   .app-update-banner{flex-direction:column;align-items:stretch}
   .app-update-banner .btn{width:100%}
+  .sync-banner{left:12px;right:12px;width:auto;flex-wrap:wrap}
+  .sync-banner .sync-actions{width:100%;justify-content:flex-end}
 }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
@@ -940,6 +964,14 @@ td input[type="number"],td select{
 </main>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<div id="syncBanner" class="sync-banner" role="status" aria-live="polite">
+  <div class="sync-copy" id="syncBannerText"></div>
+  <div class="sync-actions">
+    <button class="btn" id="syncBannerAction" type="button" hidden></button>
+    <button class="sync-close" id="syncBannerClose" type="button" title="Закрыть" aria-label="Закрыть">×</button>
+  </div>
+</div>
 
 <div id="driveUpdateOverlay" class="drive-update-overlay" role="dialog" aria-modal="true" aria-labelledby="driveUpdateTitle" aria-describedby="driveUpdateText">
   <div class="drive-update-dialog">
@@ -1669,12 +1701,71 @@ function setDiscount(mode) {
   renderOrder();
 }
 
+const DRIVE_SYNC_META_KEY = 'masterstamp_drive_sync_meta_v1';
+let syncBannerTimer = null;
+let syncBannerActionHandler = null;
+let hasUnsyncedLocalChanges = false;
+
+function getSavedRemoteUpdatedAt() {
+  return (localStorage.getItem(DRIVE_SYNC_META_KEY) || '').trim() || null;
+}
+function setSavedRemoteUpdatedAt(ts) {
+  lastSyncedRemoteUpdatedAt = ts || null;
+  if (ts) localStorage.setItem(DRIVE_SYNC_META_KEY, ts);
+  else localStorage.removeItem(DRIVE_SYNC_META_KEY);
+}
+function showSyncBanner({ text, kind = 'notice', actionLabel = '', onAction = null, autoHideMs = 0 }) {
+  const banner = document.getElementById('syncBanner');
+  const textEl = document.getElementById('syncBannerText');
+  const btn = document.getElementById('syncBannerAction');
+  if (!banner || !textEl || !btn) return;
+  clearTimeout(syncBannerTimer);
+  banner.className = 'sync-banner is-visible kind-' + kind;
+  textEl.textContent = text;
+  syncBannerActionHandler = typeof onAction === 'function' ? onAction : null;
+  if (actionLabel && syncBannerActionHandler) {
+    btn.textContent = actionLabel;
+    btn.hidden = false;
+  } else {
+    btn.hidden = true;
+  }
+  if (autoHideMs > 0) {
+    syncBannerTimer = setTimeout(() => hideSyncBanner(), autoHideMs);
+  }
+}
+function hideSyncBanner() {
+  clearTimeout(syncBannerTimer);
+  const banner = document.getElementById('syncBanner');
+  if (banner) banner.classList.remove('is-visible');
+  syncBannerActionHandler = null;
+}
+
 function saveLocal() {
   try {
     const savedState = clone(state);
     savedState.products = savedState.products.filter(p => !p.temporary);
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: savedState, discountMode, customerMode }));
-    if (driveToken && !suppressDriveAutosync && !driveWriteInProgress && autoSyncIsEnabled()) scheduleDriveAutosync();
+    if (!suppressDriveAutosync && !driveWriteInProgress) {
+      hasUnsyncedLocalChanges = true;
+      if (driveToken && autoSyncIsEnabled()) {
+        scheduleDriveAutosync();
+      } else if (driveToken) {
+        setDriveStatus('Изменения сохранены локально. Автосинхронизация выключена — сохраните в Google Drive вручную.', 'warn');
+        showSyncBanner({
+          text: 'Изменения не отправлены в Google Drive (автосинхронизация выключена).',
+          kind: 'warn',
+          actionLabel: 'Сохранить в Drive',
+          onAction: () => saveDrive()
+        });
+      } else if (localStorage.getItem('masterstamp_google_client_id')) {
+        showSyncBanner({
+          text: 'Изменения сохранены только в браузере. Подключите Google, чтобы сохранить в Drive.',
+          kind: 'warn',
+          actionLabel: 'Подключить и сохранить',
+          onAction: () => connectDrive({ afterConnect: 'save' })
+        });
+      }
+    }
     return true;
   } catch (e) {
     toast('Не удалось сохранить в браузере: ' + e.message);
@@ -1692,11 +1783,21 @@ function setDriveStatus(message, kind = 'notice') {
 }
 function scheduleDriveAutosync() {
   if (!driveSyncReady) {
-    setDriveStatus('Автосинхронизация включена, но сначала загрузите данные из Drive или выполните ручное сохранение.', 'warn');
+    setDriveStatus('Требуется ручное сохранение или загрузка из Drive, чтобы не перезаписать чужие изменения.', 'warn');
+    showSyncBanner({
+      text: 'Изменения сохранены локально. Подтвердите синхронизацию с Google Drive.',
+      kind: 'warn',
+      actionLabel: 'Сохранить в Drive',
+      onAction: () => saveDrive()
+    });
     return;
   }
   clearTimeout(autoSyncTimer);
-  setDriveStatus('Есть локальные изменения. Автосохранение через 3 секунды…', 'warn');
+  setDriveStatus('Есть локальные изменения. Автосохранение в Google Drive через 3 секунды…', 'warn');
+  showSyncBanner({
+    text: 'Сохранение изменений в Google Drive…',
+    kind: 'notice'
+  });
   autoSyncTimer = setTimeout(() => autoSaveDriveSafely(), 3000);
 }
 async function readDrivePayload() {
@@ -1716,33 +1817,67 @@ async function autoSaveDriveSafely() {
     const remote = await readDrivePayload();
     if (remote && lastSyncedRemoteUpdatedAt && remote.updatedAt !== lastSyncedRemoteUpdatedAt) {
       driveSyncReady = false;
-      setDriveStatus('На Google Диске обнаружена другая версия. Автосохранение остановлено, чтобы не затереть изменения. Нажмите «Загрузить из Drive» и проверьте данные.', 'warn');
-      toast('Конфликт синхронизации — проверьте данные');
+      setDriveStatus('На Google Диске обнаружена более новая версия. Автосохранение остановлено — загрузите актуальные данные.', 'warn');
+      showSyncBanner({
+        text: 'Конфликт версий: на Google Диске есть другие изменения. Загрузите их перед сохранением.',
+        kind: 'warn',
+        actionLabel: 'Загрузить из Drive',
+        onAction: () => loadDrive({ skipConfirm: false })
+      });
       return;
     }
     await saveDrive({ automatic: true });
   } catch (e) {
-    setDriveStatus('Автосохранение не выполнено: ' + (e.message || e) + '. Локальные данные сохранены в этом браузере.', 'error');
+    setDriveStatus('Автосохранение не выполнено: ' + (e.message || e) + '. Попробуйте сохранить вручную.', 'error');
+    showSyncBanner({
+      text: 'Ошибка автосохранения в Google Drive.',
+      kind: 'error',
+      actionLabel: 'Сохранить вручную',
+      onAction: () => saveDrive()
+    });
   } finally {
     autoSyncBusy = false;
   }
 }
 function showDriveUpdateNotice() { document.getElementById('driveUpdateOverlay')?.classList.add('is-visible'); }
 function hideDriveUpdateNotice() { document.getElementById('driveUpdateOverlay')?.classList.remove('is-visible'); }
-async function checkDriveForUpdates() {
-  if (!driveToken || !autoSyncIsEnabled() || driveWriteInProgress || autoSyncBusy || !navigator.onLine) return;
+async function checkDriveForUpdates({ isInitialCheck = false } = {}) {
+  if (!driveToken || driveWriteInProgress || autoSyncBusy || !navigator.onLine) return;
+  if (!isInitialCheck && !autoSyncIsEnabled()) return;
   try {
     const remote = await readDrivePayload();
-    if (!remote || !remote.updatedAt || !lastSyncedRemoteUpdatedAt) return;
-    if (remote.updatedAt !== lastSyncedRemoteUpdatedAt) {
+    if (!remote || !remote.updatedAt) {
+      if (isInitialCheck && !driveFileId) {
+        driveSyncReady = true;
+        setDriveStatus('Google подключён. На Диске ещё нет файла — при изменениях он создастся автоматически.', 'good');
+      }
+      return;
+    }
+    const knownRemoteTs = lastSyncedRemoteUpdatedAt || getSavedRemoteUpdatedAt();
+    if (!knownRemoteTs || remote.updatedAt !== knownRemoteTs) {
       driveSyncReady = false;
-      if (!driveUpdateNoticeShown) {
+      const remoteDate = new Date(remote.updatedAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+      setDriveStatus(`На Google Диске есть обновления (от ${remoteDate}). Загрузите их, чтобы работать с актуальным каталогом.`, 'warn');
+      if (isInitialCheck) {
+        showSyncBanner({
+          text: `На Google Диске есть свежие данные (от ${remoteDate}). Загрузить актуальный каталог?`,
+          kind: 'warn',
+          actionLabel: 'Загрузить из Drive',
+          onAction: () => loadDrive({ skipConfirm: true })
+        });
+      } else if (!driveUpdateNoticeShown) {
         driveUpdateNoticeShown = true;
-        setDriveStatus('На Google Диске появились изменения с другого устройства. Автосохранение приостановлено, чтобы не затереть их. Загрузите свежий каталог.', 'warn');
         showDriveUpdateNotice();
       }
-    } else if (!driveSyncReady && !driveUpdateNoticeShown) {
-      setDriveStatus('Google подключён. Для безопасной автосинхронизации сначала загрузите актуальные данные с Диска.', 'warn');
+    } else {
+      setSavedRemoteUpdatedAt(remote.updatedAt);
+      driveSyncReady = true;
+      if (isInitialCheck) {
+        setDriveStatus('Google подключён. Каталог актуален и синхронизирован с Google Drive.', 'good');
+        if (hasUnsyncedLocalChanges && autoSyncIsEnabled()) {
+          scheduleDriveAutosync();
+        }
+      }
     }
   } catch (e) {
     console.warn('Проверка обновлений Drive не удалась', e);
@@ -2199,7 +2334,7 @@ async function loadGoogleScripts() {
   });
 }
 
-async function prepareDriveClient(clientId, silent = false) {
+async function prepareDriveClient(clientId, silent = false, afterConnect = null) {
   const ok = await loadGoogleScripts();
   if (!ok) throw new Error('Не удалось загрузить Google API. Проверьте интернет.');
   if (!gapiReady) {
@@ -2216,35 +2351,53 @@ async function prepareDriveClient(clientId, silent = false) {
         document.getElementById('loadDrive').disabled = true;
         document.getElementById('saveDrive').disabled = true;
         setDriveStatus(silent ? 'Автоподключение не удалось. Нажмите «Подключить Google» — повторно вводить Client ID обычно не нужно.' : 'Google не выдал доступ: ' + (resp.error || 'нет токена'), 'warn');
+        if (silent && autoSyncIsEnabled()) {
+          showSyncBanner({
+            text: 'Требуется вход в Google для синхронизации каталога с Google Drive.',
+            kind: 'warn',
+            actionLabel: 'Подключить Google',
+            onAction: () => connectDrive()
+          });
+        }
         return;
       }
       driveToken = resp.access_token;
       document.getElementById('loadDrive').disabled = false;
       document.getElementById('saveDrive').disabled = false;
+      hideSyncBanner();
       await findDriveFile();
       driveSyncReady = false;
-      lastSyncedRemoteUpdatedAt = null;
+      lastSyncedRemoteUpdatedAt = getSavedRemoteUpdatedAt();
+      if (afterConnect === 'save') {
+        await saveDrive();
+        return;
+      }
+      if (afterConnect === 'load') {
+        await loadDrive({ skipConfirm: true });
+        return;
+      }
       if (driveFileId) {
-        try {
-          const remote = await readDrivePayload();
-          lastSyncedRemoteUpdatedAt = remote?.updatedAt || null;
-          setDriveStatus('Google подключён' + (silent ? ' автоматически' : '') + '. Чтобы не затереть изменения, нажмите «Загрузить из Drive» или «Сохранить в Drive» после проверки каталога.', 'good');
-        } catch (e) {
-          setDriveStatus('Google подключён, но версию на Диске проверить не удалось. Используйте ручную загрузку/сохранение.', 'warn');
-        }
+        await checkDriveForUpdates({ isInitialCheck: true });
       } else {
-        setDriveStatus('Google подключён' + (silent ? ' автоматически' : '') + '. На Диске пока нет файла данных — нажмите «Сохранить в Drive» после проверки каталога.', 'good');
+        driveSyncReady = true;
+        setDriveStatus('Google подключён' + (silent ? ' автоматически' : '') + '. На Диске пока нет файла данных — нажмите «Сохранить в Drive».', 'good');
+        showSyncBanner({
+          text: 'Google Drive подключён. Сохранить текущий каталог на Диск?',
+          kind: 'notice',
+          actionLabel: 'Сохранить в Drive',
+          onAction: () => saveDrive()
+        });
       }
     }
   });
   tokenClient.requestAccessToken({ prompt: silent ? '' : 'consent' });
 }
 
-async function connectDrive() {
+async function connectDrive(options = {}) {
   const clientId = document.getElementById('googleClientId').value.trim();
   if (!clientId) { setDriveStatus('Введите OAuth Client ID.', 'warn'); return; }
   localStorage.setItem('masterstamp_google_client_id', clientId);
-  try { await prepareDriveClient(clientId, false); }
+  try { await prepareDriveClient(clientId, false, options.afterConnect || null); }
   catch (e) { setDriveStatus('Ошибка подключения: ' + (e.message || e), 'error'); }
 }
 
@@ -2278,7 +2431,17 @@ async function findDriveFile() {
 async function saveDrive(options = {}) {
   const automatic = !!options.automatic;
   clearTimeout(autoSyncTimer);
-  if (!driveToken) { if (!automatic) toast('Сначала подключите Google Drive'); return; }
+  if (!driveToken) {
+    if (!automatic) {
+      showSyncBanner({
+        text: 'Google Drive не подключён. Подключите аккаунт, чтобы сохранить изменения.',
+        kind: 'warn',
+        actionLabel: 'Подключить и сохранить',
+        onAction: () => connectDrive({ afterConnect: 'save' })
+      });
+    }
+    return;
+  }
   if (automatic && !driveSyncReady) return;
   driveWriteInProgress = true;
   try {
@@ -2307,20 +2470,41 @@ async function saveDrive(options = {}) {
     if (!res.ok) throw new Error((await res.text()).slice(0, 300));
     const j = await res.json();
     if (j.id) driveFileId = j.id;
-    lastSyncedRemoteUpdatedAt = payloadObj.updatedAt;
+    setSavedRemoteUpdatedAt(payloadObj.updatedAt);
+    hasUnsyncedLocalChanges = false;
     driveSyncReady = true;
     driveUpdateNoticeShown = false;
-    setDriveStatus(automatic ? 'Автосинхронизация: изменения сохранены в Google Drive.' : 'Каталог и настройки сохранены в закрытой папке данных Google Drive. Теперь можно включить автосинхронизацию.', 'good');
-    if (!automatic) toast('Сохранено в Google Drive');
+    const msg = automatic ? 'Автосинхронизация: изменения сохранены в Google Drive.' : 'Изменения сохранены в Google Drive.';
+    setDriveStatus(msg, 'good');
+    showSyncBanner({
+      text: automatic ? 'Изменения сохранены в Google Drive' : 'Каталог и настройки сохранены в Google Drive',
+      kind: 'good',
+      autoHideMs: 3500
+    });
   } catch (e) {
     setDriveStatus((automatic ? 'Автосохранение' : 'Сохранение') + ' в Drive не удалось: ' + (e.message || e), 'error');
+    showSyncBanner({
+      text: 'Не удалось сохранить в Google Drive. Попробовать ещё раз?',
+      kind: 'error',
+      actionLabel: 'Сохранить в Drive',
+      onAction: () => saveDrive()
+    });
   } finally {
     driveWriteInProgress = false;
   }
 }
 
-async function loadDrive() {
-  if (!driveToken) { toast('Сначала подключите Google Drive'); return; }
+async function loadDrive(options = {}) {
+  const skipConfirm = !!options.skipConfirm;
+  if (!driveToken) {
+    showSyncBanner({
+      text: 'Google Drive не подключён. Подключите аккаунт для загрузки.',
+      kind: 'warn',
+      actionLabel: 'Подключить и загрузить',
+      onAction: () => connectDrive({ afterConnect: 'load' })
+    });
+    return;
+  }
   try {
     await findDriveFile();
     if (!driveFileId) { toast('В закрытой папке Drive ещё нет сохранённого каталога'); return; }
@@ -2330,21 +2514,32 @@ async function loadDrive() {
     if (!res.ok) throw new Error(await res.text());
     const data = await res.json();
     if (!data.state?.products || !data.state?.settings) throw new Error('Файл Drive имеет неизвестный формат');
-    if (!confirm('Заменить текущий каталог данными из Google Drive?')) return;
+    if (!skipConfirm && !confirm('Заменить текущий каталог данными из Google Drive?')) return;
     suppressDriveAutosync = true;
     state = data.state;
     normalizeCategories();
     fixHerb50Size();
     renderAll();
     saveLocal();
-    lastSyncedRemoteUpdatedAt = data.updatedAt || null;
+    setSavedRemoteUpdatedAt(data.updatedAt || null);
+    hasUnsyncedLocalChanges = false;
     driveSyncReady = true;
     driveUpdateNoticeShown = false;
-    setDriveStatus('Каталог и настройки загружены из Google Drive. Можно включить автосинхронизацию.', 'good');
+    setDriveStatus('Каталог и настройки загружены из Google Drive. Автосинхронизация активна.', 'good');
     hideDriveUpdateNotice();
-    toast('Данные загружены');
+    showSyncBanner({
+      text: 'Актуальные данные загружены из Google Drive',
+      kind: 'good',
+      autoHideMs: 3500
+    });
   } catch (e) {
     setDriveStatus('Не удалось загрузить данные: ' + (e.message || e), 'error');
+    showSyncBanner({
+      text: 'Ошибка загрузки из Google Drive.',
+      kind: 'error',
+      actionLabel: 'Повторить загрузку',
+      onAction: () => loadDrive({ skipConfirm })
+    });
   } finally {
     suppressDriveAutosync = false;
   }
@@ -2352,6 +2547,7 @@ async function loadDrive() {
 
 function forgetDrive() {
   clearTimeout(autoSyncTimer);
+  hideSyncBanner();
   driveToken = null; driveFileId = null; tokenClient = null; driveSyncReady = false; lastSyncedRemoteUpdatedAt = null;
   document.getElementById('loadDrive').disabled = true;
   document.getElementById('saveDrive').disabled = true;
@@ -2527,11 +2723,16 @@ document.getElementById('copyGoogleClientId').addEventListener('click', () => {
   if (!id) { toast('Сначала подключите Google или введите Client ID'); input.focus(); return; }
   copyTextSafe(id, 'Client ID скопирован');
 });
-document.getElementById('connectDrive').addEventListener('click', connectDrive);
+document.getElementById('connectDrive').addEventListener('click', () => connectDrive());
 document.getElementById('saveDrive').addEventListener('click', () => saveDrive());
-document.getElementById('loadDrive').addEventListener('click', loadDrive);
-document.getElementById('driveUpdateLoadButton').addEventListener('click', loadDrive);
+document.getElementById('loadDrive').addEventListener('click', () => loadDrive());
+document.getElementById('driveUpdateLoadButton').addEventListener('click', () => loadDrive({ skipConfirm: true }));
 document.getElementById('forgetDrive').addEventListener('click', forgetDrive);
+document.getElementById('syncBannerAction').addEventListener('click', () => {
+  const fn = syncBannerActionHandler;
+  if (fn) fn();
+});
+document.getElementById('syncBannerClose').addEventListener('click', hideSyncBanner);
 
 document.getElementById('autoSyncEnabled').checked = localStorage.getItem('masterstamp_auto_sync') === 'true';
 document.getElementById('autoSyncEnabled').addEventListener('change', e => {
