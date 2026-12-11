@@ -1,18 +1,16 @@
 <!doctype html>
 <html lang="ru">
 <head>
-<meta name="app-version" content="24">
+<meta name="app-version" content="23">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#173a63">
-<meta name="description" content="Калькулятор прайса на печати и штампы — МастерШтамп">
-<meta name="application-name" content="МастерШтамп — прайс">
-<meta name="apple-mobile-web-app-title" content="Прайс штампов">
+<meta name="description" content="Калькулятор цен на печати и штампы — МастерШтамп">
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icon-192.png">
 <link rel="icon" href="./favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png">
-<title>МастерШтамп — прайс</title>
+<title>МастерШтамп — калькулятор</title>
 <style>
 :root{
   --navy:#173a63;
@@ -1161,7 +1159,7 @@ function orderTotals(urgentOverride) {
   const subtotal = roundMoney(Math.max(0, subtotalProducts + transferTotal + layoutTotal + urgentFee - lineDiscountTotal));
   const appliedGlobalDiscount = roundMoney(subtotal * globalPct / 100);
   const rawTotal = roundMoney(Math.max(0, subtotal - appliedGlobalDiscount));
-  const total = rawTotal > 0 ? Math.round(rawTotal / 10) * 10 : 0;
+  const total = rawTotal > 0 ? Math.floor(rawTotal / 10) * 10 : 0;
   const roundingAdjustment = roundMoney(total - rawTotal);
   const extras = transferTotal + layoutTotal + urgentFee;
   const tax = roundMoney(total * taxRate);
@@ -1302,9 +1300,8 @@ function invoiceLinesText(totals) {
   const rows = [];
   for (const l of totals.lines) {
     const label = l.mode === 'cliche' ? `${l.p.name} — только клише` : l.mode === 'mount' ? `${l.p.name} — только оснастка` : `${l.p.name}`;
-    rows.push(`${label} — ${l.qty} шт. × ${money(l.unit)} = ${money(l.goods)}`);
-    if (l.discount > 0) rows.push(`Скидка по позиции «${l.p.name}»${l.discountMode === 'percent' ? ` (${num(l.discountValue)}%)` : ''} — −${money(l.discount)}`);
-    else if (l.discount < 0) rows.push(`Наценка по позиции «${l.p.name}»${l.discountMode === 'percent' ? ` (${Math.abs(num(l.discountValue))}%)` : ''} — +${money(Math.abs(l.discount))}`);
+    const effUnit = l.qty > 0 ? roundMoney(l.lineRevenue / l.qty) : l.unit;
+    rows.push(`${label} — ${l.qty} шт. × ${money(effUnit)} = ${money(l.lineRevenue)}`);
     if (l.transfer > 0) rows.push(`Переустановка клише (${l.p.name}) — ${money(l.transfer)}`);
     if (l.layoutFee > 0) rows.push(`Отрисовка макета (${l.p.name}, ${({ simple: 'простая', medium: 'средняя', complex: 'сложная', veryComplex: 'очень сложная' })[l.layoutKey] || 'по оттиску'}) — ${money(l.layoutFee)}`);
   }
@@ -1331,7 +1328,7 @@ function renderOrder() {
     customerSheet.hidden = false;
     customerSheet.innerHTML =
       (totals.lines.length
-        ? totals.lines.map(l => `<div class="customer-item"><div><div class="name">${esc(l.p.name)}${l.mode === 'cliche' ? ' — только клише' : l.mode === 'mount' ? ' — только оснастка' : ' — готовая печать'}</div><div class="muted small">Количество: ${l.qty}${l.discount > 0 ? ` · скидка −${money(l.discount)}` : l.discount < 0 ? ` · наценка +${money(Math.abs(l.discount))}` : ''}${l.transfer > 0 ? ` · переустановка ${money(l.transfer)}` : ''}${l.layoutFee > 0 ? ` · макет ${money(l.layoutFee)}` : ''}</div></div><strong>${money(l.displayTotal)}</strong></div>`).join('')
+        ? totals.lines.map(l => `<div class="customer-item"><div><div class="name">${esc(l.p.name)}${l.mode === 'cliche' ? ' — только клише' : l.mode === 'mount' ? ' — только оснастка' : ' — готовая печать'}</div><div class="muted small">Количество: ${l.qty}${l.transfer > 0 ? ` · переустановка ${money(l.transfer)}` : ''}${l.layoutFee > 0 ? ` · макет ${money(l.layoutFee)}` : ''}</div></div><strong>${money(l.displayTotal)}</strong></div>`).join('')
         : '<div class="empty">Заказ пока пуст</div>')
       + (totals.urgentFee ? `<div class="customer-item"><span>Срочная доплата</span><strong>${money(totals.urgentFee)}</strong></div>` : '')
       + (totals.globalDiscount > 0 ? `<div class="customer-item"><span>Общая скидка (${totals.globalPct.toLocaleString('ru-RU', { maximumFractionDigits: 2 })}%)</span><strong>−${money(totals.globalDiscount)}</strong></div>` : '')
@@ -1948,39 +1945,33 @@ function customerText() {
   const t = orderTotals();
   if (!t.lines.length) return 'Заказ пока пуст.';
 
-  const rows = ['Расчёт стоимости заказа — МастерШтамп', ''];
+  const rows = ['Расчёт стоимости заказа:'];
+  const multi = t.lines.length > 1;
   t.lines.forEach((l, idx) => {
     const modeLabel = l.mode === 'cliche' ? ' (только клише)' : l.mode === 'mount' ? ' (только оснастка)' : '';
-    const qtyPart = l.qty > 1 ? `${l.qty} шт. × ${money(l.unit)} = ${money(l.goods)}` : money(l.goods);
-    rows.push(`${idx + 1}. ${l.p.name}${modeLabel} — ${qtyPart}`);
+    const effUnit = l.qty > 0 ? roundMoney(l.lineRevenue / l.qty) : l.unit;
+    const qtyPart = l.qty > 1 ? `${l.qty} шт. × ${money(effUnit)} = ${money(l.lineRevenue)}` : money(l.lineRevenue);
+    const prefix = multi ? `${idx + 1}. ` : '';
+    rows.push(`${prefix}${l.p.name}${modeLabel} — ${qtyPart}`);
 
     const sub = [];
-    if (l.discount > 0) {
-      const basis = l.discountMode === 'percent' ? ` ${num(l.discountValue).toLocaleString('ru-RU', { maximumFractionDigits: 2 })}%` : '';
-      sub.push(`   • Скидка${basis}: −${money(l.discount)}`);
-    } else if (l.discount < 0) {
-      const basis = l.discountMode === 'percent' ? ` ${Math.abs(num(l.discountValue)).toLocaleString('ru-RU', { maximumFractionDigits: 2 })}%` : '';
-      sub.push(`   • Наценка${basis}: +${money(Math.abs(l.discount))}`);
-    }
-    if (l.layoutFee > 0) sub.push(`   • Отрисовка макета: ${money(l.layoutFee)}`);
-    if (l.transfer > 0) sub.push(`   • Переустановка клише: ${money(l.transfer)}`);
+    if (l.layoutFee > 0) sub.push(`• Отрисовка макета: ${money(l.layoutFee)}`);
+    if (l.transfer > 0) sub.push(`• Переустановка клише: ${money(l.transfer)}`);
 
     if (sub.length) {
       rows.push(...sub);
-      rows.push(`   Итого по позиции: ${money(l.displayTotal)}`);
+      rows.push(`Итого по позиции: ${money(l.displayTotal)}`);
     }
   });
 
-  const summary = [];
-  if (t.urgentFee > 0) summary.push(`Срочное изготовление (+${num(state.settings.urgentPercent)}%): ${money(t.urgentFee)}`);
+  if (t.urgentFee > 0) rows.push(`Срочное изготовление (+${num(state.settings.urgentPercent)}%): ${money(t.urgentFee)}`);
   if (t.globalDiscount > 0) {
-    summary.push(`Скидка на заказ (${num(t.globalPct).toLocaleString('ru-RU', { maximumFractionDigits: 2 })}%): −${money(t.globalDiscount)}`);
+    rows.push(`Скидка на заказ (${num(t.globalPct).toLocaleString('ru-RU', { maximumFractionDigits: 2 })}%): −${money(t.globalDiscount)}`);
   } else if (t.globalDiscount < 0) {
-    summary.push(`Наценка на заказ (${Math.abs(num(t.globalPct)).toLocaleString('ru-RU', { maximumFractionDigits: 2 })}%): +${money(Math.abs(t.globalDiscount))}`);
+    rows.push(`Наценка на заказ (${Math.abs(num(t.globalPct)).toLocaleString('ru-RU', { maximumFractionDigits: 2 })}%): +${money(Math.abs(t.globalDiscount))}`);
   }
-  if (summary.length) rows.push('', ...summary);
 
-  rows.push('', `Итого к оплате: ${money(t.total)}`);
+  rows.push(`Итого к оплате: ${money(t.total)}`);
   rows.push(`Срок изготовления: ${t.urgent ? 'срочный (в течение дня)' : 'стандартный'}`);
   return rows.join('\n');
 }
